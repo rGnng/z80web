@@ -280,8 +280,9 @@ body {
   background: rgba(244, 63, 94, 0.14);
 }
 
-/* Live Music Tracker Overlay on Screen */
-.tracker-wrap {
+/* Live Music Tracker & Z80 CPU Trace Overlays on Screen */
+.tracker-wrap,
+.cpu-wrap {
   position: absolute;
   inset: 0;
   z-index: 3;
@@ -293,11 +294,13 @@ body {
   transition: opacity 0.2s ease;
 }
 
-.tracker-wrap.hidden {
+.tracker-wrap.hidden,
+.cpu-wrap.hidden {
   display: none;
 }
 
-#trackerCanvas {
+#trackerCanvas,
+#cpuCanvas {
   width: 100%;
   height: 100%;
   display: block;
@@ -353,11 +356,13 @@ body {
   .controls {
     padding: 0 8px 6px;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
+    gap: 5px;
   }
 
   .ctrl-btn {
-    padding: 10px 4px;
+    padding: 9px 2px;
+    font-size: 0.64rem;
     text-align: center;
   }
 }

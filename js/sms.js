@@ -46,6 +46,7 @@
       this.dcPrevIn = 0;
       this.dcPrevOut = 0;
       this.frameCount = 0;
+      this.traceHook = null;
 
       const bus = {
         read: (addr) => this.memRead(addr),
@@ -266,6 +267,9 @@
       for (let line = 0; line < SCANLINES; line++) {
         let cycles = 0;
         while (cycles < CYCLES_PER_LINE) {
+          if (this.traceHook && !this.cpu.halted) {
+            this.traceHook(this.cpu.pc, this.cpu);
+          }
           const c = this.cpu.step();
           cycles += c;
           this.vdp.hCounter = ((cycles * 256) / CYCLES_PER_LINE) & 0xFF;

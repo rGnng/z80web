@@ -27,6 +27,10 @@
   const trackerWrap = document.getElementById('trackerWrap');
   const trackerCanvas = document.getElementById('trackerCanvas');
   const trackerCtx = trackerCanvas.getContext('2d');
+  const cpuBtn = document.getElementById('cpuBtn');
+  const cpuWrap = document.getElementById('cpuWrap');
+  const cpuCanvas = document.getElementById('cpuCanvas');
+  const cpuCtx = cpuCanvas.getContext('2d');
   const pcReadout = document.getElementById('pcReadout');
 
   // State
@@ -34,6 +38,7 @@
   let running = false;
   let displayMode = 'crt'; // 'crt' | 'dot' | 'raw'
   let trackerEnabled = false;
+  let cpuTraceEnabled = false;
 
   // Audio engine
   let audioCtx = null;
@@ -62,7 +67,7 @@
 
   // Live Music Tracker state (continuous scroll, newest active row at bottom)
   const NOTE_NAMES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
-  const TRACKER_ROWS = 12;
+  const TRACKER_ROWS = 18;
   const trackerHistory = [];
   let trackerRowNum = 0;
   let trackerTick = 0;
@@ -74,6 +79,247 @@
   let trackerW = 480;
   let trackerH = 186;
   let trackerDpr = 1;
+
+  // Live Z80 CPU Disassembler / Trace Monitor state
+  const CPU_ROWS = 18;
+  const cpuHistory = [];
+  const cpuQueue = [];
+  let cpuFrameCaptures = 0;
+  let cpuLastPc = -1;
+  let cpuScrollTick = 0;
+  let cpuW = 480;
+  let cpuH = 360;
+  let cpuDpr = 1;
+  const prevRegs = new Int32Array(10).fill(-1);
+  const regFlash = new Float32Array(10);
+
+  function resizeCpuCanvas() {
+    const rect = cpuCanvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pw = Math.round(rect.width * dpr);
+    const ph = Math.round(rect.height * dpr);
+    if (cpuCanvas.width !== pw || cpuCanvas.height !== ph) {
+      cpuCanvas.width = pw;
+      cpuCanvas.height = ph;
+    }
+    cpuW = rect.width;
+    cpuH = rect.height;
+    cpuDpr = dpr;
+  }
+
+  function onCpuTrace(pc, cpu) {
+    // Capture real executed instructions per frame and collapse consecutive repeats
+    if (cpuFrameCaptures >= 24) return;
+    // Skip idle VBlank wait spin (0x0163..0x0166) unless queue is empty
+    if (pc >= 0x0163 && pc <= 0x0166 && cpuQueue.length > 0) return;
+
+    const qTail = cpuQueue.length > 0 ? cpuQueue[cpuQueue.length - 1] : null;
+    if (qTail && qTail.addr === pc) {
+      qTail.count++;
+      return;
+    }
+
+    cpuLastPc = pc;
+    const ins = window.SMS.disassemble((a) => sms.memRead(a), pc);
+    // For IN/OUT (C) resolve actual port tag from C register
+    if (ins.tag === 'I/O') {
+      const resolved = window.SMS.portTag(cpu.c);
+      if (resolved) ins.tag = resolved;
+    }
+    ins.count = 1;
+    cpuQueue.push(ins);
+    if (cpuQueue.length > 48) cpuQueue.shift();
+    cpuFrameCaptures++;
+  }
+
+  function stepCpuTraceDisplay() {
+    if (!cpuTraceEnabled) return;
+    cpuScrollTick++;
+    if (cpuScrollTick < 3) return; // ~20 lines/sec readable terminal scroll
+    cpuScrollTick = 0;
+
+    if (cpuQueue.length > 0) {
+      const next = cpuQueue.shift();
+      const hTail = cpuHistory.length > 0 ? cpuHistory[cpuHistory.length - 1] : null;
+      if (hTail && hTail.addr === next.addr && hTail.text === next.text) {
+        hTail.count += next.count;
+      } else {
+        cpuHistory.push(next);
+        if (cpuHistory.length > CPU_ROWS) cpuHistory.shift();
+      }
+    }
+  }
+
+  function h4(v) { return (v & 0xFFFF).toString(16).toUpperCase().padStart(4, '0'); }
+
+  function renderCpuTrace() {
+    if (!cpuTraceEnabled || !sms) return;
+    resizeCpuCanvas();
+    const w = cpuW;
+    const h = cpuH;
+    const c = cpuCtx;
+
+    c.save();
+    c.scale(cpuDpr, cpuDpr);
+    c.clearRect(0, 0, w, h);
+
+    const compact = w < 440;
+    const headerH = compact ? 40 : 44;
+    const padY = 6;
+    const availH = h - headerH - padY * 2;
+    const rowH = availH / CPU_ROWS;
+    const fontSize = Math.max(9.5, Math.min(compact ? 10.5 : 12.5, Math.floor(rowH * 0.64)));
+
+    // Top Z80 Register, Interrupt & Flags Header (same style as Tracker header)
+    c.fillStyle = 'rgba(0, 0, 0, 0.58)';
+    c.fillRect(0, 0, w, headerH);
+
+    const cpu = sms.cpu;
+    const regFont = compact ? 8.5 : 10;
+    c.font = `700 ${regFont}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    c.textBaseline = 'middle';
+    c.textAlign = 'left';
+
+    const regVals = [
+      cpu.getAF(), cpu.getBC(), cpu.getDE(), cpu.getHL(),
+      cpu.ix, cpu.iy, cpu.sp, cpu.pc,
+      cpu.i, cpu.r
+    ];
+    for (let i = 0; i < 10; i++) {
+      if (prevRegs[i] !== -1 && prevRegs[i] !== regVals[i]) {
+        regFlash[i] = 1.0;
+      } else {
+        regFlash[i] *= 0.84;
+      }
+      prevRegs[i] = regVals[i];
+    }
+
+    const h2 = (v) => (v & 0xFF).toString(16).toUpperCase().padStart(2, '0');
+    const regColor = (idx, baseColor) => (regFlash[idx] > 0.25 ? '#fde68a' : baseColor);
+
+    const r1 = [
+      ['AF', h4(regVals[0]), 0],
+      ['BC', h4(regVals[1]), 1],
+      ['DE', h4(regVals[2]), 2],
+      ['HL', h4(regVals[3]), 3],
+      ['IR', h2(regVals[8]) + h2(regVals[9]), 9]
+    ];
+    const r2 = [
+      ['IX', h4(regVals[4]), 4],
+      ['IY', h4(regVals[5]), 5],
+      ['SP', h4(regVals[6]), 6],
+      ['PC', h4(regVals[7]), 7],
+      ['IM' + cpu.im, cpu.iff1 ? 'EI' : 'DI', -1]
+    ];
+
+    const colSpan = (w * 0.78) / 5;
+    const yR1 = headerH * 0.30;
+    const yR2 = headerH * 0.72;
+    const valOff = compact ? 15 : 19;
+    for (let i = 0; i < 5; i++) {
+      const rx = 8 + i * colSpan;
+      c.fillStyle = '#64748b';
+      c.fillText(r1[i][0], rx, yR1);
+      c.fillStyle = regColor(r1[i][2], '#e2e8f0');
+      c.fillText(r1[i][1], rx + valOff, yR1);
+
+      c.fillStyle = '#64748b';
+      c.fillText(r2[i][0], rx, yR2);
+      if (i === 4) {
+        c.fillStyle = cpu.iff1 ? '#34d399' : '#fb7185';
+        c.fillText(r2[i][1], rx + (compact ? 21 : 25), yR2);
+      } else {
+        c.fillStyle = regColor(r2[i][2], i === 3 ? '#38e8ff' : '#cbd5e1');
+        c.fillText(r2[i][1], rx + valOff, yR2);
+      }
+    }
+
+    // Flags LEDs (S Z H P N C) on right side of header
+    const flags = [
+      ['S', cpu.f & 0x80],
+      ['Z', cpu.f & 0x40],
+      ['H', cpu.f & 0x10],
+      ['P', cpu.f & 0x04],
+      ['N', cpu.f & 0x02],
+      ['C', cpu.f & 0x01]
+    ];
+    const fx0 = w * 0.80;
+    const fStep = (w * 0.19) / 6;
+    c.textAlign = 'center';
+    c.fillStyle = '#64748b';
+    c.fillText('FLAGS', fx0 + fStep * 2.5, yR1);
+    for (let i = 0; i < 6; i++) {
+      c.fillStyle = flags[i][1] ? '#38e8ff' : '#2d3748';
+      c.fillText(flags[i][0], fx0 + i * fStep + fStep * 0.5, yR2);
+    }
+
+    // Disassembly rows (newest active instruction at bottom)
+    c.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    const count = cpuHistory.length;
+    const addrX = 12;
+    const bytesX = compact ? w * 0.17 : w * 0.15;
+    const mnemX = compact ? w * 0.43 : w * 0.37;
+    const tagX = w - 12;
+
+    for (let i = 0; i < count; i++) {
+      const ins = cpuHistory[i];
+      const yTop = headerH + padY + i * rowH;
+      const cy = yTop + rowH * 0.5;
+      const isCurrent = (i === count - 1);
+      const dist = count - 1 - i;
+      const alpha = isCurrent ? 1.0 : Math.max(0.32, 1.0 - dist * 0.036);
+
+      if (isCurrent) {
+        c.fillStyle = 'rgba(34, 211, 238, 0.2)';
+        c.fillRect(0, yTop, w, rowH);
+        c.fillStyle = '#22d3ee';
+        c.fillRect(0, yTop, 3, rowH);
+      } else if ((i & 3) === 0) {
+        c.fillStyle = 'rgba(255, 255, 255, 0.045)';
+        c.fillRect(0, yTop, w, rowH);
+      }
+
+      c.globalAlpha = alpha;
+      c.textAlign = 'left';
+
+      // Address
+      c.fillStyle = isCurrent ? '#ffffff' : '#64748b';
+      c.fillText(h4(ins.addr), addrX, cy);
+
+      // Raw hex bytes
+      c.fillStyle = isCurrent ? '#94a3b8' : '#475569';
+      c.fillText(ins.bytes, bytesX, cy);
+
+      // Mnemonic color-coded by instruction category
+      if (ins.kind === 'io') c.fillStyle = '#38e8ff';
+      else if (ins.kind === 'ctrl') c.fillStyle = '#fbbf24';
+      else if (ins.kind === 'alu') c.fillStyle = '#34d399';
+      else c.fillStyle = '#e2e8f0';
+      c.fillText(ins.text, mnemX, cy);
+
+      // Repeat count badge (×N) and hardware chip tag pill ([FM] / [VDP] / [PSG])
+      let rightEdge = tagX;
+      if (ins.tag) {
+        c.textAlign = 'right';
+        if (ins.tag === 'FM') c.fillStyle = '#f0abfc';
+        else if (ins.tag === 'VDP') c.fillStyle = '#38e8ff';
+        else if (ins.tag === 'PSG') c.fillStyle = '#fbbf24';
+        else c.fillStyle = '#94a3b8';
+        const tagStr = '[' + ins.tag + ']';
+        c.fillText(tagStr, rightEdge, cy);
+        rightEdge -= c.measureText(tagStr).width + 6;
+      }
+      if (ins.count > 1) {
+        c.textAlign = 'right';
+        c.fillStyle = '#fb7185';
+        c.fillText('×' + ins.count, rightEdge, cy);
+      }
+    }
+
+    c.globalAlpha = 1;
+    c.restore();
+  }
 
   function freqToNote(freq) {
     if (!freq || freq < 20 || freq > 14000) return '---';
@@ -183,12 +429,12 @@
     c.scale(trackerDpr, trackerDpr);
     c.clearRect(0, 0, w, h);
 
-    const headerH = 28;
-    const padY = 12;
+    const headerH = 24;
+    const padY = 6;
     const availH = h - headerH - padY * 2;
     const rowH = availH / TRACKER_ROWS;
     const compact = w < 440;
-    const fontSize = Math.max(9.5, Math.min(compact ? 11 : 13, Math.floor(rowH * 0.48)));
+    const fontSize = Math.max(9.5, Math.min(compact ? 10.5 : 12.5, Math.floor(rowH * 0.64)));
     c.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     c.textBaseline = 'middle';
 
@@ -221,7 +467,7 @@
       const cy = yTop + rowH * 0.5;
       const isCurrent = (i === count - 1);
       const distFromCur = count - 1 - i;
-      const alpha = isCurrent ? 1.0 : Math.max(0.32, 1.0 - distFromCur * 0.052);
+      const alpha = isCurrent ? 1.0 : Math.max(0.32, 1.0 - distFromCur * 0.036);
 
       if (isCurrent) {
         c.fillStyle = 'rgba(34, 211, 238, 0.2)';
@@ -656,6 +902,7 @@
         break;
       }
       frameSampleCount = 0;
+      cpuFrameCaptures = 0;
       sms.stepFrame(onSample);
       flushFrameSamples();
       captureTrackerFrame();
@@ -664,14 +911,17 @@
 
     if (audioReady && steps === 0 && getQueuedSamples() < 1200) {
       frameSampleCount = 0;
+      cpuFrameCaptures = 0;
       sms.stepFrame(onSample);
       flushFrameSamples();
       captureTrackerFrame();
     }
 
+    stepCpuTraceDisplay();
     renderVideo();
     renderMeter();
     renderTracker();
+    renderCpuTrace();
 
     pcTimer += dt;
     if (pcTimer >= 200) {
@@ -727,13 +977,21 @@
     dotBtn.classList.toggle('active', displayMode === 'dot');
   }
 
-  function toggleTracker() {
-    trackerEnabled = !trackerEnabled;
+  function setHudOverlay(which) {
+    trackerEnabled = (which === 'tracker' && !trackerEnabled);
+    cpuTraceEnabled = (which === 'cpu' && !cpuTraceEnabled);
+
     trackerWrap.classList.toggle('hidden', !trackerEnabled);
     trackerBtn.classList.toggle('active', trackerEnabled);
-    if (trackerEnabled) {
-      renderTracker();
+
+    cpuWrap.classList.toggle('hidden', !cpuTraceEnabled);
+    cpuBtn.classList.toggle('active', cpuTraceEnabled);
+
+    if (sms) {
+      sms.traceHook = cpuTraceEnabled ? onCpuTrace : null;
     }
+    if (trackerEnabled) renderTracker();
+    if (cpuTraceEnabled) renderCpuTrace();
   }
 
   function hardReset() {
@@ -743,6 +1001,9 @@
     sms.setAudioMode('both');
     trackerHistory.length = 0;
     trackerRowNum = 0;
+    cpuHistory.length = 0;
+    cpuQueue.length = 0;
+    cpuLastPc = -1;
     triggerCrtFlash();
   }
 
@@ -755,7 +1016,8 @@
   resetBtn.addEventListener('click', hardReset);
   crtBtn.addEventListener('click', () => setDisplayMode('crt'));
   dotBtn.addEventListener('click', () => setDisplayMode('dot'));
-  trackerBtn.addEventListener('click', toggleTracker);
+  trackerBtn.addEventListener('click', () => setHudOverlay('tracker'));
+  cpuBtn.addEventListener('click', () => setHudOverlay('cpu'));
 
   document.addEventListener('visibilitychange', () => {
     if (!audioCtx || !running) return;
@@ -772,7 +1034,8 @@
     if (k === 'r') hardReset();
     else if (k === 'c') setDisplayMode('crt');
     else if (k === 'd') setDisplayMode('dot');
-    else if (k === 't') toggleTracker();
+    else if (k === 't') setHudOverlay('tracker');
+    else if (k === 'z') setHudOverlay('cpu');
     else if (k === ' ') {
       e.preventDefault();
       unlockAudioFromGesture();

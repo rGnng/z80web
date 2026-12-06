@@ -31,6 +31,11 @@
         <canvas id="trackerCanvas" aria-label="Live FM and PSG Music Tracker"></canvas>
       </div>
 
+      <!-- Live Z80 CPU Trace Overlay (Hidden by default) -->
+      <div class="cpu-wrap hidden" id="cpuWrap">
+        <canvas id="cpuCanvas" aria-label="Live Z80 CPU Instruction Trace"></canvas>
+      </div>
+
       <!-- Tap-to-Enable-Sound prompt -->
       <button type="button" class="sound-prompt" id="soundPrompt">
         <span class="sound-dot"></span>
@@ -49,6 +54,7 @@
       <button type="button" id="crtBtn" class="ctrl-btn active" title="CRT Scanlines">CRT</button>
       <button type="button" id="dotBtn" class="ctrl-btn" title="Dot Matrix Grid">DOT MATRIX</button>
       <button type="button" id="trackerBtn" class="ctrl-btn" title="Live Music Tracker">TRACKER</button>
+      <button type="button" id="cpuBtn" class="ctrl-btn" title="Live Z80 CPU Trace">CPU</button>
     </div>
 
     <footer class="spec-line">
@@ -57,6 +63,7 @@
   </main>
 
   <script src="js/z80.js"></script>
+  <script src="js/z80-disasm.js"></script>
   <script src="js/vdp.js"></script>
   <script src="js/psg.js"></script>
   <script src="js/ym2413.js"></script>
