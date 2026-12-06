@@ -6,6 +6,9 @@
   const RING_SIZE = 16384;
 
   // DOM elements
+  const loadingOverlay = document.getElementById('loadingOverlay');
+  const mainStage = document.getElementById('mainStage');
+
   const canvas = document.getElementById('smsCanvas');
   const ctx = canvas.getContext('2d', { alpha: false });
   const imageData = ctx.createImageData(256, 192);
@@ -34,6 +37,7 @@
   let scriptNode = null;
   let useWorklet = false;
   let audioReady = false;
+  let audioInitPromise = null;
 
   const ring = new Float32Array(RING_SIZE);
   let ringRead = 0;
@@ -89,21 +93,45 @@
     registerProcessor('sms-audio-processor', SMSAudioProcessor);
   `;
 
-  async function initAudio() {
-    if (audioCtx) {
-      if (audioCtx.state === 'suspended') {
-        await audioCtx.resume();
-      }
-      if (audioCtx.state === 'running') {
+  // Synchronously unlocks AudioContext inside a user gesture (critical for iOS Safari)
+  function unlockAudioFromGesture() {
+    if (!sms) return;
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!audioCtx) {
+      audioCtx = new AudioCtx();
+    }
+
+    // Resume synchronously before any await
+    const resumePromise = (audioCtx.state === 'suspended')
+      ? audioCtx.resume().catch(() => {})
+      : Promise.resolve();
+
+    // Play a 1-sample silent buffer synchronously to satisfy strict iOS Safari audio unlock
+    try {
+      const silentBuf = audioCtx.createBuffer(1, 1, audioCtx.sampleRate);
+      const src = audioCtx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(audioCtx.destination);
+      src.start(0);
+    } catch (_) {}
+
+    if (!audioInitPromise) {
+      audioInitPromise = setupAudioGraph().catch((err) => {
+        audioInitPromise = null;
+        console.error('Audio setup failed:', err);
+      });
+    }
+
+    Promise.all([resumePromise, audioInitPromise]).then(() => {
+      if (audioCtx && audioCtx.state === 'running' && gainNode) {
         audioReady = true;
         soundPrompt.classList.add('hidden');
       }
-      return;
-    }
+    });
+  }
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    audioCtx = new AudioCtx();
-
+  async function setupAudioGraph() {
     if (sms && sms.sampleRate !== audioCtx.sampleRate) {
       sms.setSampleRate(audioCtx.sampleRate);
     }
@@ -151,17 +179,6 @@
         }
       };
       scriptNode.connect(gainNode);
-    }
-
-    if (audioCtx.state === 'suspended') {
-      try {
-        await audioCtx.resume();
-      } catch (_) {}
-    }
-
-    if (audioCtx.state === 'running') {
-      audioReady = true;
-      soundPrompt.classList.add('hidden');
     }
   }
 
@@ -223,7 +240,6 @@
     meterCtx.fillStyle = '#000000';
     meterCtx.fillRect(0, 0, w, h);
 
-    // Subtle center baseline
     meterCtx.strokeStyle = 'rgba(255,255,255,0.06)';
     meterCtx.lineWidth = 1;
     meterCtx.beginPath();
@@ -231,7 +247,6 @@
     meterCtx.lineTo(w, h * 0.5);
     meterCtx.stroke();
 
-    // Left: Live Oscilloscope
     const scopeW = Math.floor(w * 0.42);
     meterCtx.strokeStyle = '#22d3ee';
     meterCtx.lineWidth = 1.6;
@@ -245,7 +260,6 @@
     }
     meterCtx.stroke();
 
-    // Right: 13-channel FM + PSG Spectrum Bars
     if (sms) {
       const psgLvls = sms.psg.getChannelLevels();
       const ymLvls = sms.ym.getChannelLevels();
@@ -333,31 +347,43 @@
     }
   }
 
+  function waitForWindowLoad() {
+    if (document.readyState === 'complete') return Promise.resolve();
+    return new Promise((resolve) => window.addEventListener('load', resolve, { once: true }));
+  }
+
   async function autoStart() {
     try {
-      const res = await fetch(ROM_URL);
+      const [res] = await Promise.all([
+        fetch(ROM_URL),
+        waitForWindowLoad()
+      ]);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const romBytes = new Uint8Array(await res.arrayBuffer());
 
-      sms = new window.SMS.Machine(romBytes, 44100);
+      sms = new window.SMS.Machine(romBytes, 48000);
       sms.setAudioMode('both'); // Always FM + PSG
 
-      // Try unlocking audio immediately (works if autoplay allowed; otherwise waits for tap)
-      initAudio().catch(() => {});
+      // Render first frame before revealing UI
+      sms.stepFrame(onSample);
+      renderVideo();
+      renderMeter();
 
+      // Reveal stage and hide loading overlay
+      mainStage.classList.remove('is-loading');
+      loadingOverlay.classList.add('hidden');
       triggerCrtFlash();
+
       running = true;
       lastTime = 0;
       timeAccum = 0;
       requestAnimationFrame(mainLoop);
     } catch (err) {
-      soundPrompt.textContent = 'RUN VIA HTTP SERVER (ROM NOT FOUND)';
+      mainStage.classList.remove('is-loading');
+      loadingOverlay.classList.add('hidden');
+      soundPrompt.textContent = 'ROM NOT FOUND';
       console.error('Failed to auto-load ROM:', err);
     }
-  }
-
-  function unlockSound() {
-    initAudio().catch(() => {});
   }
 
   function setDisplayMode(mode) {
@@ -370,7 +396,7 @@
 
   function hardReset() {
     if (!sms) return;
-    unlockSound();
+    unlockAudioFromGesture();
     sms.reset();
     sms.setAudioMode('both');
     triggerCrtFlash();
@@ -379,9 +405,9 @@
   // Event listeners
   soundPrompt.addEventListener('click', (e) => {
     e.stopPropagation();
-    unlockSound();
+    unlockAudioFromGesture();
   });
-  crtScreen.addEventListener('click', unlockSound);
+  crtScreen.addEventListener('click', unlockAudioFromGesture);
   resetBtn.addEventListener('click', hardReset);
   crtBtn.addEventListener('click', () => setDisplayMode('crt'));
   dotBtn.addEventListener('click', () => setDisplayMode('dot'));
@@ -403,7 +429,7 @@
     else if (k === 'd') setDisplayMode('dot');
     else if (k === ' ') {
       e.preventDefault();
-      unlockSound();
+      unlockAudioFromGesture();
     }
   });
 

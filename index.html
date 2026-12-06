@@ -10,7 +10,14 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <main class="stage">
+  <!-- Minimal Loading Overlay -->
+  <div class="loading-overlay" id="loadingOverlay" aria-label="Loading">
+    <div class="loading-box">
+      <div class="loading-bar"><span class="loading-fill"></span></div>
+    </div>
+  </div>
+
+  <main class="stage is-loading" id="mainStage">
     <!-- Borderless 4:3 Display -->
     <div class="crt-screen crt-on" id="crtScreen">
       <canvas id="smsCanvas" width="256" height="192" aria-label="8-Bit Display"></canvas>
@@ -19,7 +26,7 @@
       <div class="crt-vignette" aria-hidden="true"></div>
       <div class="crt-flash" id="crtFlash" aria-hidden="true"></div>
 
-      <!-- Subtle Tap-to-Enable-Sound prompt (auto-hides once AudioContext runs) -->
+      <!-- Tap-to-Enable-Sound prompt -->
       <button type="button" class="sound-prompt" id="soundPrompt">
         <span class="sound-dot"></span>
         <span>TAP FOR SOUND</span>
