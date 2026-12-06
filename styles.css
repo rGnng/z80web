@@ -113,34 +113,13 @@ body {
   image-rendering: crisp-edges;
 }
 
-/* Optional CRT Scanlines, Dot Matrix Grid & subtle vignette */
-.crt-scanlines,
-.crt-dotgrid,
+/* Subtle CRT/Dot-Matrix Vignette */
 .crt-vignette {
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
   transition: opacity 0.22s ease;
-}
-
-.crt-screen.crt-on .crt-scanlines {
-  opacity: 1;
-  background: repeating-linear-gradient(
-    to bottom,
-    rgba(0, 0, 0, 0) 0px,
-    rgba(0, 0, 0, 0) 2px,
-    rgba(0, 0, 0, 0.26) 3px,
-    rgba(0, 0, 0, 0.26) 4px
-  );
-}
-
-.crt-screen.dot-on .crt-dotgrid {
-  opacity: 1;
-  background-image:
-    linear-gradient(to right, rgba(0, 0, 0, 0.42) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(0, 0, 0, 0.42) 1px, transparent 1px);
-  background-size: 3px 3px;
 }
 
 .crt-screen.crt-on .crt-vignette,
@@ -154,11 +133,13 @@ body {
 }
 
 .crt-screen.crt-on #smsCanvas {
-  filter: contrast(1.06) saturate(1.1);
+  image-rendering: auto;
+  filter: contrast(1.06) saturate(1.12);
 }
 
 .crt-screen.dot-on #smsCanvas {
-  filter: contrast(1.08) brightness(1.06);
+  image-rendering: auto;
+  filter: contrast(1.06) brightness(1.08);
 }
 
 /* CRT Power Flash */

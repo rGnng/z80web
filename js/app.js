@@ -12,6 +12,8 @@
   const canvas = document.getElementById('smsCanvas');
   const ctx = canvas.getContext('2d', { alpha: false });
   const imageData = ctx.createImageData(256, 192);
+  let dotImageData = null;
+  let dotBuf32 = null;
 
   const meterCanvas = document.getElementById('meterCanvas');
   const meterCtx = meterCanvas.getContext('2d');
@@ -705,9 +707,136 @@
     crtFlash.classList.add('ignite');
   }
 
+  function ensureHiResBuffer() {
+    if (!dotImageData) {
+      dotImageData = ctx.createImageData(1024, 768);
+      dotBuf32 = new Uint32Array(dotImageData.data.buffer);
+    }
+  }
+
+  function renderCrtScanlines() {
+    ensureHiResBuffer();
+    const src = sms.vdp.framebuffer;
+    const dst = dotBuf32;
+    const stride = 1024;
+
+    for (let y = 0; y < 192; y++) {
+      const srcRow = y * 256 * 4;
+      const dstY = y * 4 * stride;
+      const r0 = dstY;
+      const r1 = dstY + stride;
+      const r2 = dstY + stride * 2;
+      const r3 = dstY + stride * 3;
+
+      for (let x = 0; x < 256; x++) {
+        const si = srcRow + x * 4;
+        const r = src[si];
+        const g = src[si + 1];
+        const b = src[si + 2];
+
+        // Authentic 1980s CRT electron beam profile (bright pixels bloom wider into scanline gap)
+        const lum = (r + g + b) * (1 / 765);
+        const coreGain = 1.12;
+        const shGain = 0.78 + lum * 0.14;
+        const gapGain = 0.14 + lum * 0.18;
+
+        const cr = r > 227 ? 255 : (r * coreGain) | 0;
+        const cg = g > 227 ? 255 : (g * coreGain) | 0;
+        const cb = b > 227 ? 255 : (b * coreGain) | 0;
+        const core = 0xFF000000 | (cb << 16) | (cg << 8) | cr;
+        // Subtle Trinitron aperture grille edge on 4th subpixel
+        const coreDim = 0xFF000000 | (((cb * 0.92) | 0) << 16) | (((cg * 0.92) | 0) << 8) | ((cr * 0.92) | 0);
+
+        const sr = (r * shGain) | 0;
+        const sg = (g * shGain) | 0;
+        const sb = (b * shGain) | 0;
+        const shoulder = 0xFF000000 | (sb << 16) | (sg << 8) | sr;
+        const shoulderDim = 0xFF000000 | (((sb * 0.92) | 0) << 16) | (((sg * 0.92) | 0) << 8) | ((sr * 0.92) | 0);
+
+        const gr = (r * gapGain) | 0;
+        const gg = (g * gapGain) | 0;
+        const gb = (b * gapGain) | 0;
+        const gap = 0xFF000000 | (gb << 16) | (gg << 8) | gr;
+
+        const dx = x * 4;
+        dst[r0 + dx] = shoulder; dst[r0 + dx + 1] = shoulder; dst[r0 + dx + 2] = shoulder; dst[r0 + dx + 3] = shoulderDim;
+        dst[r1 + dx] = core;     dst[r1 + dx + 1] = core;     dst[r1 + dx + 2] = core;     dst[r1 + dx + 3] = coreDim;
+        dst[r2 + dx] = shoulder; dst[r2 + dx + 1] = shoulder; dst[r2 + dx + 2] = shoulder; dst[r2 + dx + 3] = shoulderDim;
+        dst[r3 + dx] = gap;      dst[r3 + dx + 1] = gap;      dst[r3 + dx + 2] = gap;      dst[r3 + dx + 3] = gap;
+      }
+    }
+
+    ctx.putImageData(dotImageData, 0, 0);
+  }
+
+  function renderDotMatrix() {
+    ensureHiResBuffer();
+    const src = sms.vdp.framebuffer;
+    const dst = dotBuf32;
+    const stride = 1024;
+
+    for (let y = 0; y < 192; y++) {
+      const srcRow = y * 256 * 4;
+      const dstY = y * 4 * stride;
+      const r0 = dstY;
+      const r1 = dstY + stride;
+      const r2 = dstY + stride * 2;
+      const r3 = dstY + stride * 3;
+
+      for (let x = 0; x < 256; x++) {
+        const si = srcRow + x * 4;
+        const r = src[si];
+        const g = src[si + 1];
+        const b = src[si + 2];
+
+        // Authentic 4x4 physical rounded dot per native SMS pixel:
+        // [ edge  core  edge  gap ]
+        // [ core  core  core  gap ]
+        // [ edge  core  edge  gap ]
+        // [ gap   gap   gap   gap ]
+        const cr = r > 227 ? 255 : (r * 1.12) | 0;
+        const cg = g > 227 ? 255 : (g * 1.12) | 0;
+        const cb = b > 227 ? 255 : (b * 1.12) | 0;
+        // Faint unlit cell floor (6,8,12) so dark areas still show real matrix texture
+        const core = 0xFF000000 | ((cb || 12) << 16) | ((cg || 9) << 8) | (cr || 8);
+
+        const er = (r * 0.72) | 0;
+        const eg = (g * 0.72) | 0;
+        const eb = (b * 0.72) | 0;
+        const edge = 0xFF000000 | ((eb || 7) << 16) | ((eg || 5) << 8) | (er || 5);
+
+        const gr = (r * 0.12) | 0;
+        const gg = (g * 0.12) | 0;
+        const gb = (b * 0.12) | 0;
+        const gap = 0xFF000000 | (gb << 16) | (gg << 8) | gr;
+
+        const dx = x * 4;
+        dst[r0 + dx]     = edge; dst[r0 + dx + 1] = core; dst[r0 + dx + 2] = edge; dst[r0 + dx + 3] = gap;
+        dst[r1 + dx]     = core; dst[r1 + dx + 1] = core; dst[r1 + dx + 2] = core; dst[r1 + dx + 3] = gap;
+        dst[r2 + dx]     = edge; dst[r2 + dx + 1] = core; dst[r2 + dx + 2] = edge; dst[r2 + dx + 3] = gap;
+        dst[r3 + dx]     = gap;  dst[r3 + dx + 1] = gap;  dst[r3 + dx + 2] = gap;  dst[r3 + dx + 3] = gap;
+      }
+    }
+
+    ctx.putImageData(dotImageData, 0, 0);
+  }
+
   function renderVideo() {
-    imageData.data.set(sms.vdp.framebuffer);
-    ctx.putImageData(imageData, 0, 0);
+    if (displayMode === 'dot' || displayMode === 'crt') {
+      if (canvas.width !== 1024 || canvas.height !== 768) {
+        canvas.width = 1024;
+        canvas.height = 768;
+      }
+      if (displayMode === 'dot') renderDotMatrix();
+      else renderCrtScanlines();
+    } else {
+      if (canvas.width !== 256 || canvas.height !== 192) {
+        canvas.width = 256;
+        canvas.height = 192;
+      }
+      imageData.data.set(sms.vdp.framebuffer);
+      ctx.putImageData(imageData, 0, 0);
+    }
   }
 
   const CHANNEL_LABELS = ['P1', 'P2', 'P3', 'NS', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'BD', 'SD', 'CY'];
@@ -975,6 +1104,7 @@
     crtScreen.classList.toggle('dot-on', displayMode === 'dot');
     crtBtn.classList.toggle('active', displayMode === 'crt');
     dotBtn.classList.toggle('active', displayMode === 'dot');
+    if (sms) renderVideo();
   }
 
   function setHudOverlay(which) {
