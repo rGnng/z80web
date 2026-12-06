@@ -23,12 +23,17 @@
   const resetBtn = document.getElementById('resetBtn');
   const crtBtn = document.getElementById('crtBtn');
   const dotBtn = document.getElementById('dotBtn');
+  const trackerBtn = document.getElementById('trackerBtn');
+  const trackerWrap = document.getElementById('trackerWrap');
+  const trackerCanvas = document.getElementById('trackerCanvas');
+  const trackerCtx = trackerCanvas.getContext('2d');
   const pcReadout = document.getElementById('pcReadout');
 
   // State
   let sms = null;
   let running = false;
   let displayMode = 'crt'; // 'crt' | 'dot' | 'raw'
+  let trackerEnabled = false;
 
   // Audio engine
   let audioCtx = null;
@@ -44,9 +49,236 @@
   let ringWrite = 0;
   let workletQueued = 0;
 
-  const scopeBuf = new Float32Array(256);
+  const SCOPE_SIZE = 512;
+  const scopeBuf = new Float32Array(SCOPE_SIZE);
   let scopePos = 0;
   const ledLevels = new Float32Array(13);
+  const peakLevels = new Float32Array(13);
+  const peakHold = new Uint8Array(13);
+
+  let meterW = 480;
+  let meterH = 76;
+  let meterDpr = 1;
+
+  // Live Music Tracker state (continuous scroll, newest active row at bottom)
+  const NOTE_NAMES = ['C-', 'C#', 'D-', 'D#', 'E-', 'F-', 'F#', 'G-', 'G#', 'A-', 'A#', 'B-'];
+  const TRACKER_ROWS = 12;
+  const trackerHistory = [];
+  let trackerRowNum = 0;
+  let trackerTick = 0;
+  let prevFmKeys = new Uint8Array(6);
+  let prevFmNotes = ['', '', '', '', '', ''];
+  let prevPsgNotes = ['', '', ''];
+  let pendingRhythm = 0;
+
+  let trackerW = 480;
+  let trackerH = 186;
+  let trackerDpr = 1;
+
+  function freqToNote(freq) {
+    if (!freq || freq < 20 || freq > 14000) return '---';
+    const midi = Math.round(69 + 12 * Math.log2(freq / 440));
+    if (midi < 12 || midi > 119) return '---';
+    const octave = Math.floor(midi / 12) - 1;
+    return NOTE_NAMES[midi % 12] + octave;
+  }
+
+  function resizeTrackerCanvas() {
+    const rect = trackerCanvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pw = Math.round(rect.width * dpr);
+    const ph = Math.round(rect.height * dpr);
+    if (trackerCanvas.width !== pw || trackerCanvas.height !== ph) {
+      trackerCanvas.width = pw;
+      trackerCanvas.height = ph;
+    }
+    trackerW = rect.width;
+    trackerH = rect.height;
+    trackerDpr = dpr;
+  }
+
+  function captureTrackerFrame() {
+    if (!sms) return;
+    // Latch any rhythm hits that occurred on this frame
+    if (sms.ym.rhythmMode) {
+      pendingRhythm |= sms.ym.rhythmBits;
+    }
+    trackerTick++;
+    if (trackerTick < 6) return; // ~10 rows/sec classic tracker speed
+    trackerTick = 0;
+
+    const row = {
+      num: trackerRowNum & 0xFF,
+      fm: [],
+      drm: '',
+      psg: []
+    };
+    trackerRowNum++;
+
+    // YM2413 Melody Ch 0..3
+    for (let ch = 0; ch < 4; ch++) {
+      const key = sms.ym.keyOn[ch];
+      const vol = 15 - (sms.ym.vol[ch] & 0x0F);
+      const lvl = sms.ym.channelLevels[ch];
+      const fn = sms.ym.fnum[ch];
+      const blk = sms.ym.block[ch];
+      const freq = (fn * (1 << blk) * 49715.902777) / 524288.0;
+      const note = (key && lvl > 0.01) ? freqToNote(freq) : '---';
+      const isNew = key && (!prevFmKeys[ch] || note !== prevFmNotes[ch]);
+      const isOff = !key && prevFmKeys[ch];
+      prevFmKeys[ch] = key;
+      prevFmNotes[ch] = note;
+      row.fm.push({
+        text: isOff ? '===' : (isNew ? note : (key && lvl > 0.01 ? ' · ' : '---')),
+        vol: (key && lvl > 0.01) ? vol.toString(16).toUpperCase() : '.',
+        fresh: isNew,
+        active: key && lvl > 0.01
+      });
+    }
+
+    // YM2413 Rhythm
+    const rb = pendingRhythm;
+    pendingRhythm = 0;
+    const drums = [];
+    if (rb & 0x10) drums.push('BD');
+    if (rb & 0x08) drums.push('SD');
+    if (rb & 0x04) drums.push('TM');
+    if (rb & 0x02) drums.push('CY');
+    if (rb & 0x01) drums.push('HH');
+    row.drm = drums.length ? drums.slice(0, 2).join('') : '---';
+
+    // SN76489 PSG Tone Ch 0..2
+    for (let ch = 0; ch < 3; ch++) {
+      const att = sms.psg.volumes[ch];
+      const vol = 15 - att;
+      const period = sms.psg.tones[ch];
+      const active = att < 15 && period > 1;
+      const freq = active ? (3579545 / (32 * period)) : 0;
+      const note = active ? freqToNote(freq) : '---';
+      const isNew = active && note !== prevPsgNotes[ch];
+      prevPsgNotes[ch] = active ? note : '';
+      row.psg.push({
+        text: isNew ? note : (active ? ' · ' : '---'),
+        vol: active ? vol.toString(16).toUpperCase() : '.',
+        fresh: isNew,
+        active
+      });
+    }
+
+    trackerHistory.push(row);
+    if (trackerHistory.length > TRACKER_ROWS) {
+      trackerHistory.shift();
+    }
+  }
+
+  function renderTracker() {
+    if (!trackerEnabled) return;
+    resizeTrackerCanvas();
+    const w = trackerW;
+    const h = trackerH;
+    const c = trackerCtx;
+
+    c.save();
+    c.scale(trackerDpr, trackerDpr);
+    c.clearRect(0, 0, w, h);
+
+    const headerH = 28;
+    const padY = 12;
+    const availH = h - headerH - padY * 2;
+    const rowH = availH / TRACKER_ROWS;
+    const compact = w < 440;
+    const fontSize = Math.max(9.5, Math.min(compact ? 11 : 13, Math.floor(rowH * 0.48)));
+    c.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    c.textBaseline = 'middle';
+
+    const cols = [
+      { label: 'RW',  x: 0.045, color: '#7dd3fc' },
+      { label: 'FM1', x: 0.155, color: '#34d399' },
+      { label: 'FM2', x: 0.275, color: '#34d399' },
+      { label: 'FM3', x: 0.395, color: '#34d399' },
+      { label: 'FM4', x: 0.515, color: '#34d399' },
+      { label: 'DRM', x: 0.625, color: '#e879f9' },
+      { label: 'PS1', x: 0.74,  color: '#fbbf24' },
+      { label: 'PS2', x: 0.85,  color: '#fbbf24' },
+      { label: 'PS3', x: 0.95,  color: '#fbbf24' }
+    ];
+
+    // Header bar
+    c.fillStyle = 'rgba(0, 0, 0, 0.58)';
+    c.fillRect(0, 0, w, headerH);
+    c.textAlign = 'center';
+    for (const col of cols) {
+      c.fillStyle = col.color;
+      c.fillText(col.label, w * col.x, headerH * 0.5 + 0.5);
+    }
+
+    // Draw rows top-to-bottom (active newest row at the bottom)
+    const count = trackerHistory.length;
+    for (let i = 0; i < count; i++) {
+      const row = trackerHistory[i];
+      const yTop = headerH + padY + i * rowH;
+      const cy = yTop + rowH * 0.5;
+      const isCurrent = (i === count - 1);
+      const distFromCur = count - 1 - i;
+      const alpha = isCurrent ? 1.0 : Math.max(0.32, 1.0 - distFromCur * 0.052);
+
+      if (isCurrent) {
+        c.fillStyle = 'rgba(34, 211, 238, 0.2)';
+        c.fillRect(0, yTop, w, rowH);
+        c.fillStyle = '#22d3ee';
+        c.fillRect(0, yTop, 3, rowH);
+      } else if ((row.num & 3) === 0) {
+        c.fillStyle = 'rgba(255, 255, 255, 0.045)';
+        c.fillRect(0, yTop, w, rowH);
+      }
+
+      c.globalAlpha = alpha;
+
+      // Row number
+      c.fillStyle = isCurrent ? '#ffffff' : ((row.num & 3) === 0 ? '#94a3b8' : '#4b5568');
+      c.fillText(row.num.toString(16).toUpperCase().padStart(2, '0'), w * cols[0].x, cy);
+
+      // FM1..FM4
+      for (let k = 0; k < 4; k++) {
+        const cell = row.fm[k];
+        c.fillStyle = cell.fresh ? '#67e8f9' : (cell.active ? '#22c55e' : '#3b4659');
+        const txt = compact ? cell.text : (cell.text + ' ' + cell.vol);
+        c.fillText(txt, w * cols[1 + k].x, cy);
+      }
+
+      // Rhythm
+      const hasDrm = row.drm !== '---';
+      c.fillStyle = hasDrm ? '#f0abfc' : '#3b4659';
+      c.fillText(row.drm, w * cols[5].x, cy);
+
+      // PSG1..PSG3
+      for (let k = 0; k < 3; k++) {
+        const cell = row.psg[k];
+        c.fillStyle = cell.fresh ? '#fde68a' : (cell.active ? '#f59e0b' : '#3b4659');
+        const txt = compact ? cell.text : (cell.text + ' ' + cell.vol);
+        c.fillText(txt, w * cols[6 + k].x, cy);
+      }
+    }
+
+    c.globalAlpha = 1;
+    c.restore();
+  }
+
+  function resizeMeterCanvas() {
+    const rect = meterCanvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const pw = Math.round(rect.width * dpr);
+    const ph = Math.round(rect.height * dpr);
+    if (meterCanvas.width !== pw || meterCanvas.height !== ph) {
+      meterCanvas.width = pw;
+      meterCanvas.height = ph;
+    }
+    meterW = rect.width;
+    meterH = rect.height;
+    meterDpr = dpr;
+  }
 
   let lastTime = 0;
   let timeAccum = 0;
@@ -196,7 +428,7 @@
       frameSamples[frameSampleCount++] = s;
     }
     scopeBuf[scopePos] = s;
-    scopePos = (scopePos + 1) & 255;
+    scopePos = (scopePos + 1) & (SCOPE_SIZE - 1);
   }
 
   function flushFrameSamples() {
@@ -235,77 +467,175 @@
   const CHANNEL_LABELS = ['P1', 'P2', 'P3', 'NS', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'BD', 'SD', 'CY'];
 
   function renderMeter() {
-    const w = meterCanvas.width;
-    const h = meterCanvas.height;
-    meterCtx.fillStyle = '#000000';
-    meterCtx.fillRect(0, 0, w, h);
+    resizeMeterCanvas();
+    const w = meterW;
+    const h = meterH;
+    const c = meterCtx;
 
-    meterCtx.strokeStyle = 'rgba(255,255,255,0.06)';
-    meterCtx.lineWidth = 1;
-    meterCtx.beginPath();
-    meterCtx.moveTo(0, h * 0.5);
-    meterCtx.lineTo(w, h * 0.5);
-    meterCtx.stroke();
+    c.save();
+    c.scale(meterDpr, meterDpr);
 
+    // Pure black backdrop
+    c.fillStyle = '#000000';
+    c.fillRect(0, 0, w, h);
+
+    // --- LEFT: Trigger-Stabilized Phosphor Oscilloscope ---
     const scopeW = Math.floor(w * 0.42);
-    meterCtx.strokeStyle = '#22d3ee';
-    meterCtx.lineWidth = 1.6;
-    meterCtx.beginPath();
-    for (let i = 0; i < 128; i++) {
-      const idx = (scopePos + i * 2) & 255;
-      const x = (i / 127) * (scopeW - 6) + 3;
-      const y = h * 0.5 - scopeBuf[idx] * (h * 0.44);
-      if (i === 0) meterCtx.moveTo(x, y);
-      else meterCtx.lineTo(x, y);
-    }
-    meterCtx.stroke();
+    const scopePadY = 6;
+    const scopeTop = scopePadY;
+    const scopeBot = h - scopePadY;
+    const scopeMid = (scopeTop + scopeBot) * 0.5;
+    const scopeAmp = (scopeBot - scopeTop) * 0.46;
 
+    // Subtle CRT graticule grid
+    c.strokeStyle = 'rgba(34, 211, 238, 0.08)';
+    c.lineWidth = 1;
+    c.beginPath();
+    const vDivs = 6;
+    for (let i = 1; i < vDivs; i++) {
+      const gx = Math.round((scopeW / vDivs) * i) + 0.5;
+      c.moveTo(gx, scopeTop);
+      c.lineTo(gx, scopeBot);
+    }
+    const midY = Math.round(scopeMid) + 0.5;
+    c.moveTo(2, midY);
+    c.lineTo(scopeW - 4, midY);
+    c.stroke();
+
+    // Find rising zero-crossing trigger for rock-steady waveform
+    const mask = SCOPE_SIZE - 1;
+    const viewSamples = 192;
+    let trigIdx = (scopePos - viewSamples) & mask;
+    for (let back = viewSamples + 96; back > viewSamples; back--) {
+      const prev = scopeBuf[(scopePos - back - 1) & mask];
+      const curr = scopeBuf[(scopePos - back) & mask];
+      if (prev <= 0 && curr > 0) {
+        trigIdx = (scopePos - back) & mask;
+        break;
+      }
+    }
+
+    // Build waveform path
+    const traceX0 = 2;
+    const traceW = scopeW - 8;
+    const buildTrace = () => {
+      c.beginPath();
+      for (let i = 0; i < viewSamples; i++) {
+        const s = scopeBuf[(trigIdx + i) & mask];
+        const x = traceX0 + (i / (viewSamples - 1)) * traceW;
+        const y = scopeMid - Math.max(-1, Math.min(1, s * 1.15)) * scopeAmp;
+        if (i === 0) c.moveTo(x, y);
+        else c.lineTo(x, y);
+      }
+    };
+
+    // Pass 1: Soft phosphor bloom
+    c.save();
+    c.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+    c.lineWidth = 4;
+    c.lineJoin = 'round';
+    c.lineCap = 'round';
+    buildTrace();
+    c.stroke();
+
+    // Pass 2: Crisp glowing cyan core
+    c.strokeStyle = '#38e8ff';
+    c.lineWidth = 1.6;
+    buildTrace();
+    c.stroke();
+
+    // Pass 3: Hot white center highlight
+    c.strokeStyle = 'rgba(230, 252, 255, 0.75)';
+    c.lineWidth = 0.7;
+    buildTrace();
+    c.stroke();
+    c.restore();
+
+    // --- RIGHT: 13-Channel Hi-Fi Peak-Hold LED Bargraph Meter ---
     if (sms) {
       const psgLvls = sms.psg.getChannelLevels();
       const ymLvls = sms.ym.getChannelLevels();
       for (let i = 0; i < 4; i++) {
-        ledLevels[i] = psgLvls[i] > ledLevels[i] ? psgLvls[i] : ledLevels[i] * 0.84;
+        const target = Math.min(1, psgLvls[i]);
+        ledLevels[i] = target > ledLevels[i] ? target : ledLevels[i] * 0.82;
       }
       for (let i = 0; i < 9; i++) {
-        ledLevels[4 + i] = ymLvls[i] > ledLevels[4 + i] ? ymLvls[i] : ledLevels[4 + i] * 0.84;
+        const target = Math.min(1, ymLvls[i]);
+        ledLevels[4 + i] = target > ledLevels[4 + i] ? target : ledLevels[4 + i] * 0.82;
+      }
+      // Update falling peak-hold caps
+      for (let i = 0; i < 13; i++) {
+        if (ledLevels[i] >= peakLevels[i]) {
+          peakLevels[i] = ledLevels[i];
+          peakHold[i] = 16; // hold ~260ms
+        } else if (peakHold[i] > 0) {
+          peakHold[i]--;
+        } else {
+          peakLevels[i] *= 0.91;
+          if (peakLevels[i] < 0.02) peakLevels[i] = 0;
+        }
       }
     }
 
     const barAreaX = scopeW + 10;
-    const barAreaW = w - barAreaX - 4;
-    const slotW = barAreaW / 13;
-    const barW = Math.max(8, slotW - 5);
-    const maxBarH = h - 16;
+    const barAreaW = w - barAreaX - 2;
+    const groupGap = 5; // visual gap between PSG, FM, and Rhythm groups
+    const totalGaps = groupGap * 2;
+    const slotW = (barAreaW - totalGaps) / 13;
+    const barW = Math.max(6, Math.floor(slotW - 4));
+    const labelH = 14;
+    const topPad = 4;
+    const meterAreaH = h - labelH - topPad;
+    const segs = 10;
+    const segGap = 1.5;
+    const segH = (meterAreaH - (segs - 1) * segGap) / segs;
 
-    meterCtx.font = '600 8px ui-monospace, SFMono-Regular, Menlo, monospace';
-    meterCtx.textAlign = 'center';
+    c.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+    c.textAlign = 'center';
+    c.textBaseline = 'alphabetic';
 
     for (let i = 0; i < 13; i++) {
-      const bx = barAreaX + i * slotW + (slotW - barW) * 0.5;
-      const lvl = Math.min(1, ledLevels[i]);
-      const segs = 7;
+      let extraX = 0;
+      if (i >= 4) extraX += groupGap;
+      if (i >= 10) extraX += groupGap;
+
+      const bx = Math.round(barAreaX + i * slotW + extraX + (slotW - barW) * 0.5);
+      const lvl = ledLevels[i];
       const lit = Math.round(lvl * segs);
-      const segH = (maxBarH - (segs - 1) * 1.5) / segs;
+      const peakSeg = peakLevels[i] > 0.04 ? Math.min(segs - 1, Math.floor(peakLevels[i] * segs)) : -1;
 
       for (let s = 0; s < segs; s++) {
-        const sy = maxBarH - (s + 1) * segH - s * 1.5 + 2;
-        if (s < lit) {
+        const sy = topPad + meterAreaH - (s + 1) * segH - s * segGap;
+        const isPeak = (s === peakSeg && peakSeg >= lit);
+
+        if (isPeak) {
+          c.fillStyle = i < 4 ? '#ffd166' : (i < 10 ? '#a5f3fc' : '#f5d0fe');
+        } else if (s < lit) {
           if (i < 4) {
-            meterCtx.fillStyle = s >= 5 ? '#ff3b5c' : '#f59e0b';
+            // PSG: warm amber -> crimson top
+            c.fillStyle = s >= 8 ? '#ff2a55' : (s >= 5 ? '#fb923c' : '#f59e0b');
           } else if (i < 10) {
-            meterCtx.fillStyle = s >= 5 ? '#22d3ee' : '#22c55e';
+            // FM Melody: emerald -> bright cyan top
+            c.fillStyle = s >= 8 ? '#38e8ff' : (s >= 5 ? '#10b981' : '#22c55e');
           } else {
-            meterCtx.fillStyle = s >= 5 ? '#f43f5e' : '#a855f7';
+            // FM Rhythm: violet -> hot pink top
+            c.fillStyle = s >= 8 ? '#ff2a6d' : (s >= 5 ? '#c084fc' : '#9333ea');
           }
         } else {
-          meterCtx.fillStyle = 'rgba(255,255,255,0.06)';
+          c.fillStyle = 'rgba(255, 255, 255, 0.055)';
         }
-        meterCtx.fillRect(bx, sy, barW, segH);
+        c.fillRect(bx, sy, barW, segH);
       }
 
-      meterCtx.fillStyle = i < 4 ? '#9e7c56' : (i < 10 ? '#5f9c88' : '#8f72ab');
-      meterCtx.fillText(CHANNEL_LABELS[i], bx + barW * 0.5, h - 2);
+      // Crisp channel label
+      const isActive = lit > 0;
+      if (i < 4) c.fillStyle = isActive ? '#fbbf24' : '#63523d';
+      else if (i < 10) c.fillStyle = isActive ? '#34d399' : '#3c5e53';
+      else c.fillStyle = isActive ? '#e879f9' : '#5e4670';
+      c.fillText(CHANNEL_LABELS[i], bx + barW * 0.5, h - 2);
     }
+
+    c.restore();
   }
 
   function mainLoop(now) {
@@ -328,6 +658,7 @@
       frameSampleCount = 0;
       sms.stepFrame(onSample);
       flushFrameSamples();
+      captureTrackerFrame();
       steps++;
     }
 
@@ -335,10 +666,12 @@
       frameSampleCount = 0;
       sms.stepFrame(onSample);
       flushFrameSamples();
+      captureTrackerFrame();
     }
 
     renderVideo();
     renderMeter();
+    renderTracker();
 
     pcTimer += dt;
     if (pcTimer >= 200) {
@@ -394,11 +727,22 @@
     dotBtn.classList.toggle('active', displayMode === 'dot');
   }
 
+  function toggleTracker() {
+    trackerEnabled = !trackerEnabled;
+    trackerWrap.classList.toggle('hidden', !trackerEnabled);
+    trackerBtn.classList.toggle('active', trackerEnabled);
+    if (trackerEnabled) {
+      renderTracker();
+    }
+  }
+
   function hardReset() {
     if (!sms) return;
     unlockAudioFromGesture();
     sms.reset();
     sms.setAudioMode('both');
+    trackerHistory.length = 0;
+    trackerRowNum = 0;
     triggerCrtFlash();
   }
 
@@ -411,6 +755,7 @@
   resetBtn.addEventListener('click', hardReset);
   crtBtn.addEventListener('click', () => setDisplayMode('crt'));
   dotBtn.addEventListener('click', () => setDisplayMode('dot'));
+  trackerBtn.addEventListener('click', toggleTracker);
 
   document.addEventListener('visibilitychange', () => {
     if (!audioCtx || !running) return;
@@ -427,6 +772,7 @@
     if (k === 'r') hardReset();
     else if (k === 'c') setDisplayMode('crt');
     else if (k === 'd') setDisplayMode('dot');
+    else if (k === 't') toggleTracker();
     else if (k === ' ') {
       e.preventDefault();
       unlockAudioFromGesture();
