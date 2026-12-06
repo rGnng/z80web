@@ -1,0 +1,283 @@
+:root {
+  --bg: #000000;
+  --crimson: #e11d38;
+  --cyan: #22d3ee;
+  --text: #eef1f7;
+  --muted: #7a8396;
+  --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  min-height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  overflow-x: hidden;
+}
+
+body {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.stage {
+  width: 100%;
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+}
+
+/* Borderless 4:3 Display */
+.crt-screen {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #000000;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+#smsCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Optional CRT Scanlines, Dot Matrix Grid & subtle vignette */
+.crt-scanlines,
+.crt-dotgrid,
+.crt-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.22s ease;
+}
+
+.crt-screen.crt-on .crt-scanlines {
+  opacity: 1;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0) 2px,
+    rgba(0, 0, 0, 0.26) 3px,
+    rgba(0, 0, 0, 0.26) 4px
+  );
+}
+
+.crt-screen.dot-on .crt-dotgrid {
+  opacity: 1;
+  background-image:
+    linear-gradient(to right, rgba(0, 0, 0, 0.42) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 0, 0, 0.42) 1px, transparent 1px);
+  background-size: 3px 3px;
+}
+
+.crt-screen.crt-on .crt-vignette,
+.crt-screen.dot-on .crt-vignette {
+  opacity: 1;
+  background: radial-gradient(
+    ellipse at center,
+    transparent 65%,
+    rgba(0, 0, 0, 0.45) 100%
+  );
+}
+
+.crt-screen.crt-on #smsCanvas {
+  filter: contrast(1.06) saturate(1.1);
+}
+
+.crt-screen.dot-on #smsCanvas {
+  filter: contrast(1.08) brightness(1.06);
+}
+
+/* CRT Power Flash */
+.crt-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: #ffffff;
+  opacity: 0;
+}
+
+.crt-flash.ignite {
+  animation: crtIgnite 0.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes crtIgnite {
+  0%   { opacity: 0.9; transform: scaleY(0.02) scaleX(0.4); }
+  35%  { opacity: 0.6; transform: scaleY(0.06) scaleX(1); }
+  70%  { opacity: 0.2; transform: scaleY(1) scaleX(1); }
+  100% { opacity: 0;   transform: scaleY(1) scaleX(1); }
+}
+
+/* Floating Sound Unlock Pill */
+.sound-prompt {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 18px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(10, 12, 18, 0.82);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.65);
+  transition: opacity 0.25s ease, transform 0.2s ease;
+}
+
+.sound-prompt:hover {
+  transform: translateX(-50%) scale(1.03);
+}
+
+.sound-prompt.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sound-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--crimson);
+  box-shadow: 0 0 8px var(--crimson);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50%      { opacity: 0.45; transform: scale(0.8); }
+}
+
+/* Spectrum Visualizer */
+.spectrum-wrap {
+  width: 100%;
+  height: 54px;
+}
+
+#meterCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Minimal Controls */
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.ctrl-btn {
+  appearance: none;
+  border: none;
+  background: rgba(255, 255, 255, 0.07);
+  color: #b8c0d4;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 8px 14px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.ctrl-btn:hover {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.ctrl-btn.active {
+  color: var(--cyan);
+  background: rgba(34, 211, 238, 0.14);
+}
+
+.ctrl-btn.muted {
+  color: #fb7185;
+  background: rgba(244, 63, 94, 0.14);
+}
+
+.spec-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px 2px;
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  letter-spacing: 0.06em;
+  color: #5d6577;
+  user-select: none;
+}
+
+#pcReadout {
+  color: #8b95ab;
+}
+
+/* Fullscreen */
+.crt-screen:fullscreen,
+.crt-screen:-webkit-full-screen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+}
+
+.crt-screen:fullscreen #smsCanvas,
+.crt-screen:-webkit-full-screen #smsCanvas {
+  width: auto;
+  height: 100%;
+  max-width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+
+@media (max-width: 600px) {
+  .stage {
+    padding: 0;
+    gap: 8px;
+  }
+
+  .spectrum-wrap {
+    padding: 0 8px;
+  }
+
+  .controls {
+    padding: 0 8px 6px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  .ctrl-btn {
+    padding: 10px 4px;
+    text-align: center;
+  }
+}

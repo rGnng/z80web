@@ -1,0 +1,7 @@
+# Exclude user-supplied ROM and BIOS images from version control
+*.sms
+*.sg
+*.gg
+*.bin
+*.rom
+.DS_Store
